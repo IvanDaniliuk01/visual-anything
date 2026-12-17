@@ -3,6 +3,7 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import {
   LINE_HEIGHT,
+  columnWidths,
   holdsMath,
   layOutBlocks,
   layOutRuns,
@@ -218,6 +219,63 @@ describe('laying out a text of several lines (a note)', () => {
     const end = (piece: { x: number; text: string; variant: 'bold' | 'regular' }) =>
       piece.x + measure(piece.text, piece.variant, SIZE);
     expect(end(row!.pieces[1] as never)).toBeCloseTo(end(head!.pieces[1] as never), 0);
+  });
+
+  it('wraps a table cell too long for its column onto more lines, never cutting it', () => {
+    const long = 'a detector other people trained, which we only asked to mark points';
+    const laid = layOutBlocks(
+      blocks(`| Step | What | State |\n| - | - | - |\n| B | ${long} | done |`),
+      {
+        ...options,
+        width: 200,
+      },
+    );
+    expect(laid.cut).toBe(false);
+    expect(laid.lines.length).toBeGreaterThan(2);
+    const all = laid.lines.map(lineText).join(' ');
+    expect(all).not.toContain('…');
+    for (const word of long.split(' ')) expect(all).toContain(word);
+    for (const line of laid.lines) expect(line.width).toBeLessThanOrEqual(200 + 1e-6);
+  });
+
+  it('keeps a short column whole and lines up a wrapped cell’s lines in its own column', () => {
+    const long = 'one two three four five six seven eight nine ten eleven twelve thirteen';
+    const laid = layOutBlocks(
+      blocks(`| Step | What | State |\n| - | - | - |\n| B | ${long} | done |`),
+      {
+        ...options,
+        width: 200,
+      },
+    );
+    const [head, ...rows] = laid.lines;
+    expect(head!.pieces.map((piece) => piece.text)).toEqual(['Step', 'What', 'State']);
+    const whatX = head!.pieces[1]!.x;
+    // Every line of the row: the long cell's words start where its column starts.
+    const inWhat = rows.flatMap((line) =>
+      line.pieces.filter((piece) => /[a-z]{3}/.test(piece.text) && piece.text !== 'done'),
+    );
+    expect(inWhat.length).toBeGreaterThan(1);
+    for (const piece of rows.map((line) =>
+      line.pieces.find((each) => each.x >= whatX - 1e-6 && each.text !== 'done'),
+    )) {
+      if (piece) expect(piece.x).toBeCloseTo(whatX, 6);
+    }
+    // The short cells sit on the row's first line, whole.
+    expect(rows[0]!.pieces[0]!.text).toBe('B');
+    expect(rows[0]!.pieces.at(-1)!.text).toBe('done');
+  });
+
+  it('starts the next row under the tallest cell of the row before it', () => {
+    const long = 'one two three four five six seven eight nine ten eleven twelve thirteen';
+    const laid = layOutBlocks(blocks(`| A | B |\n| - | - |\n| x | ${long} |\n| y | z |`), {
+      ...options,
+      width: 120,
+    });
+    const last = laid.lines.at(-1)!;
+    expect(lineText(last)).toBe('yz');
+    const before = laid.lines.at(-2)!;
+    expect(last.top).toBeCloseTo(before.top + before.height, 6);
+    expect(laid.lines.length).toBeGreaterThan(3);
   });
 
   it('underlines a link’s label', () => {
@@ -458,6 +516,28 @@ describe('Math in text (ADR 0106)', () => {
           for (const line of laid.lines) expect(line.width).toBeLessThanOrEqual(width + 1e-6);
           for (const piece of mathPieces(laid))
             expect(piece.math!.scale).toBeGreaterThanOrEqual(0.7);
+        },
+      ),
+    );
+  });
+});
+
+describe('a table’s column widths', () => {
+  it('fit the room, never pass a column’s natural width, and keep a column under an even share whole', () => {
+    fc.assert(
+      fc.property(
+        fc.array(fc.double({ min: 1, max: 500, noNaN: true }), { minLength: 1, maxLength: 12 }),
+        fc.double({ min: 12, max: 2000, noNaN: true }),
+        (natural, room) => {
+          const widths = columnWidths(natural, room);
+          const total = natural.reduce((sum, each) => sum + each, 0);
+          const sum = widths.reduce((all, each) => all + each, 0);
+          expect(sum).toBeLessThanOrEqual(Math.max(room, total <= room ? total : room) + 1e-6);
+          if (total <= room) expect(widths).toEqual(natural);
+          widths.forEach((each, column) => {
+            expect(each).toBeLessThanOrEqual(natural[column]! + 1e-6);
+            if (natural[column]! <= room / natural.length) expect(each).toBe(natural[column]);
+          });
         },
       ),
     );

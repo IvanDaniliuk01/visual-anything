@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Notes
+
+- **A note's table wraps its cells.** A cell too long for its column wraps onto more lines and its row grows taller, on the canvas and in the exports, instead of being cut with "…". A short column keeps its width while a long one wraps (ADR 0082).
+
 ## 0.1.6
 
 ### Travelers

@@ -897,8 +897,12 @@ function listItem(
 }
 
 /**
- * A table: each cell on one line, cut with "…" to its column, the head bold with a rule under it. A
- * row whose cells hold formulas is as tall as its tallest cell, its cells on one baseline.
+ * A table: each cell wraps onto as many lines as it needs in its column, and a row is as tall as its
+ * tallest cell; the head is bold with a rule under it. Columns take their natural widths when they
+ * fit; otherwise the columns narrower than an even share keep theirs, and the rest share what is
+ * left in proportion to theirs, so that a short column stays whole and a long one wraps. The cells'
+ * lines are placed side by side, line by line, each line of a row on one baseline: a line holding a
+ * formula is as tall as its tallest cell's line.
  */
 function table(
   block: Extract<EmphasisBlock, { kind: 'table' }>,
@@ -927,65 +931,64 @@ function table(
     ),
   );
   const room = Math.max(columns, width - gap * (columns - 1));
-  const total = natural.reduce((sum, each) => sum + each, 0);
-  const widths = total <= room ? natural : natural.map((each) => (each * room) / total);
+  const widths = columnWidths(natural, room);
   const lineHeight = size * LINE_HEIGHT;
-  const row = (cells: readonly (readonly EmphasisRun[])[], bold: boolean) => {
+  const row = (cells: readonly (readonly EmphasisRun[])[], bold: boolean): LaidLine[] => {
     const top = state.y;
-    const line: LaidLine = {
-      top,
-      height: lineHeight,
-      baseline: top + lineHeight / 2 + BASELINE_BELOW_MIDDLE * size,
-      width: 0,
-      pieces: [],
-      bands: [],
-    };
-    const laidCells: { laid: LaidLine; cellX: number; shift: number }[] = [];
+    // Each cell laid alone, from the row's top, on as many lines as it needs.
+    const laidCells: { cellLines: LaidLine[]; cellX: number; align: TableAlign; room: number }[] =
+      [];
     let cellX = x;
     widths.forEach((cellRoom, column) => {
       const runs = (cells[column] ?? []).map((run) => (bold ? { ...run, bold: true } : run));
       const cellLines: LaidLine[] = [];
-      if (paragraph(runs, { measure, size, width: Math.max(1, cellRoom), x: 0, top }, cellLines, 1))
+      if (paragraph(runs, { measure, size, width: Math.max(1, cellRoom), x: 0, top }, cellLines))
         if (runs.some((run) => run.math)) state.shrunk = true;
-      const laid = cellLines[0];
-      if (laid) {
-        const align: TableAlign = block.align[column] ?? 'none';
+      laidCells.push({ cellLines, cellX, align: block.align[column] ?? 'none', room: cellRoom });
+      cellX += cellRoom + gap;
+    });
+    const count = Math.max(1, ...laidCells.map(({ cellLines }) => cellLines.length));
+    const rowLines: LaidLine[] = [];
+    let y = top;
+    for (let at = 0; at < count; at += 1) {
+      const here = laidCells.flatMap(({ cellLines }) => cellLines.slice(at, at + 1));
+      const plainAbove = lineHeight / 2 + BASELINE_BELOW_MIDDLE * size;
+      const above = Math.max(plainAbove, ...here.map((laid) => laid.baseline - laid.top));
+      const below = Math.max(
+        lineHeight - plainAbove,
+        ...here.map((laid) => laid.top + laid.height - laid.baseline),
+      );
+      const line: LaidLine = {
+        top: y,
+        height: above + below,
+        baseline: y + above,
+        width: cellX - gap - x,
+        pieces: [],
+        bands: [],
+      };
+      for (const { cellLines, cellX: atX, align, room: cellRoom } of laidCells) {
+        const laid = cellLines[at];
+        if (!laid) continue;
         const shift =
           align === 'right'
             ? cellRoom - laid.width
             : align === 'center'
               ? (cellRoom - laid.width) / 2
               : 0;
-        laidCells.push({ laid, cellX, shift });
+        const down = line.baseline - laid.baseline;
+        for (const piece of laid.pieces) line.pieces.push({ ...piece, x: piece.x + atX + shift });
+        for (const band of laid.bands) {
+          line.bands.push({ ...band, x: band.x + atX + shift, y: band.y + down });
+        }
       }
-      cellX += cellRoom + gap;
-    });
-    // Cells taller than a line, for their formulas, make the row taller, on one baseline.
-    const above = Math.max(
-      line.baseline - top,
-      ...laidCells.map(({ laid }) => laid.baseline - laid.top),
-    );
-    const below = Math.max(
-      top + lineHeight - line.baseline,
-      ...laidCells.map(({ laid }) => laid.top + laid.height - laid.baseline),
-    );
-    if (above > line.baseline - top || below > top + lineHeight - line.baseline) {
-      line.height = above + below;
-      line.baseline = top + above;
+      lines.push(line);
+      rowLines.push(line);
+      y += line.height;
     }
-    for (const { laid, cellX: at, shift } of laidCells) {
-      const down = line.baseline - laid.baseline;
-      for (const piece of laid.pieces) line.pieces.push({ ...piece, x: piece.x + at + shift });
-      for (const band of laid.bands) {
-        line.bands.push({ ...band, x: band.x + at + shift, y: band.y + down });
-      }
-    }
-    line.width = cellX - gap - x;
-    lines.push(line);
-    state.y = top + line.height;
-    return line;
+    state.y = y;
+    return rowLines;
   };
-  const head = row(block.head, true);
+  const head = row(block.head, true).at(-1)!;
   head.bands.push({
     kind: 'rule',
     x,
@@ -994,6 +997,36 @@ function table(
     height: Math.max(1, size / 14),
   });
   for (const cells of block.rows) row(cells, false);
+}
+
+/**
+ * The widths of a table's columns in `room`: their natural widths when they fit; otherwise each
+ * column narrower than an even share of what is left keeps its natural width, again until none
+ * does, and the wider ones share the rest in proportion to their natural widths.
+ */
+export function columnWidths(natural: readonly number[], room: number): number[] {
+  const total = natural.reduce((sum, each) => sum + each, 0);
+  if (total <= room) return [...natural];
+  const widths: (number | undefined)[] = natural.map(() => undefined);
+  let left = room;
+  let open = natural.length;
+  for (let settled = true; settled && open > 0;) {
+    settled = false;
+    const share = left / open;
+    natural.forEach((each, column) => {
+      if (widths[column] === undefined && each <= share) {
+        widths[column] = each;
+        left -= each;
+        open -= 1;
+        settled = true;
+      }
+    });
+  }
+  const wide = natural.reduce(
+    (sum, each, column) => sum + (widths[column] === undefined ? each : 0),
+    0,
+  );
+  return natural.map((each, column) => widths[column] ?? (wide > 0 ? (each * left) / wide : 0));
 }
 
 function plainRun(text: string, own: Partial<EmphasisRun> = {}): EmphasisRun {
