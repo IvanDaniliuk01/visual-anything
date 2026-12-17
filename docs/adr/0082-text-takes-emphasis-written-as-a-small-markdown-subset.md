@@ -250,3 +250,11 @@ Inline, in the order a reader meets them:
     - A collapsed container's header still writes its detail on one line, and its height does not grow with the detail's lines. This moves to M3c Stage 2, which works in collapsing and reading.
     - A benchmark phase with emphasis in every detail also moves to M3c Stage 2.
   - **`escapeText` covers tours too.** It reaches tour captions, reveals and speaker notes in the tour tools, so that Claude never escapes by hand. This is built with M11d, which changes the tour tools anyway.
+
+<!-- Asked by the user on 2026-12-17, after reading notes whose tables cut most of their cells ("veo las tarjetas con los textos cortados, principalmente los que tienen tablas"): "¿no podemos tener una especie de wrap para poder mostrarlo en tablas?". Decided by Claude under the user's standing delegation of design decisions. -->
+
+- 2026-12-17: **a table's cells wrap.** This supersedes "each cell on one line, cut with "…" to its column" in part B's notes, for the canvas and the exports alike, which share `layOutBlocks`.
+  - **A cell wraps onto as many lines as it needs in its column**, as a paragraph does, and a row is as tall as its tallest cell. A cell is cut with "…" only where a paragraph would be: a word wider than its column, or a note's height.
+  - **Each line of a row stands on one baseline**, its line holding a formula as tall as its tallest cell's line, as a row of formulas was before; the head stays bold with its rule under its last line.
+  - **Column widths:** natural widths when they fit, as before. Otherwise each column narrower than an even share of what is left keeps its natural width, again until none does, and the wider columns share the rest in proportion to their natural widths (`columnWidths`). Shrinking every column in proportion, as before, wrapped the short ones ("State", "Grade") as soon as one cell was long.
+  - **Why:** a note's table is where a person compares things side by side; cut cells hid most of what they compared, and writing them as lists lost the comparison. A table now grows taller instead, as a paragraph does.
